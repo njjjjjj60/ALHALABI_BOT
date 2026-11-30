@@ -1,27 +1,37 @@
-const { default: makeWASocket, useMultiFileAuthState } = require('@whiskeysockets/baileys');
-const readline = require('readline');
-const pino = require('pino');
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-const question = (t) => new Promise(r => rl.question(t, r));
+const { default: makeWASocket, DisconnectReason, useMultiFileAuthState } = require('@whiskeysockets/baileys');
+const qrcode = require('qrcode-terminal');
+
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState('auth');
-  const sock = makeWASocket({ logger: pino({ level: 'silent' }), auth: state, printQRInTerminal: false, browser: ['ALHALABI', 'Chrome', '1.0'] });
-  sock.ev.on('creds.update', saveCreds);
+  const sock = makeWASocket({ auth: state, printQRInTerminal: true });
+
   if (!sock.authState.creds.registered) {
-    const num = await question('اكتب رقمك بدون + مثال 249900000000: ');
-    const code = await sock.requestPairingCode(num);
-    console.log('كود الربط حقك هو: ' + code);
+    const phone = process.env.PHONE_NUMBER || '249129282918';
+    const pairingCode = await sock.requestPairingCode(phone);
+    console.log('Pairing code:', pairingCode);
   }
-  sock.ev.on('connection.update', async (u) => {
-    if (u.connection === 'open') { console.log('تم الربط بنجاح'); rl.close(); }
-  });
-  sock.ev.on('messages.upsert', async ({ messages }) => {
-    const m = messages[0];
-    if (!m.message || m.key.fromMe) return;
-    const text = m.message.conversation || m.message.extendedTextMessage?.text || '';
-    if (text.toLowerCase() === 'هاي' || text.toLowerCase() === 'hi') {
-      await sock.sendMessage(m.key.remoteJid, { text: 'هلا بيك في بوت الحلبي' });
+
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect, qr } = update;
+    if (qr) qrcode.generate(qr, { small: true });
+    if (connection === 'close') {
+      const shouldReconnect = (lastDisconnect?.error)?.output?.statusCode !== DisconnectReason.loggedOut;
+      console.log('Connection closed, reconnecting:', shouldReconnect);
+      if (shouldReconnect) start();
+    } else if (connection === 'open') {
+      console.log('Connected!');
     }
   });
+
+  sock.ev.on('messages.upsert', async (m) => {
+    const msg = m.messages[0];
+    if (!msg.message || msg.key.fromMe) return;
+    const text = msg.message.conversation || msg.message.extendedTextMessage?.text || '';
+    const from = msg.key.remoteJid;
+    await sock.sendMessage(from, { text: `Echo: ${text}` });
+  });
 }
+
 start();
